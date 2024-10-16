@@ -36,6 +36,8 @@
 #include <trajectory_msgs/JointTrajectory.h>
 #include <trajectory_msgs/JointTrajectoryPoint.h>
 
+#include<panda_controllers/Commands.h>
+
 #define     DEBUG   0      
 
 namespace panda_controllers
@@ -120,7 +122,7 @@ private:
     ros::Publisher pub_torque;
     
     /* Setting Command Callback*/
-    void setCommandCB (const sensor_msgs::JointStateConstPtr& msg);
+    void setCommandCB (const panda_controllers::CommandsConstPtr& msg);
     void setFlagCB (const std_msgs::BoolConstPtr& msg);
 	void setTorqueCB (const std_msgs::Float64MultiArrayConstPtr& msg);
     

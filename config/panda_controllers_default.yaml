@@ -18,7 +18,7 @@ computed_torque_controller:
     kv2: 15.0
     kv3: 3.0
     kv4: 0.0
-    wrist_stiffness: 0.4
+    wrist_stiffness: 0.5
     wrist_offset: 0.0
     wrist_theta: 0.0
     wrist_fixed: true

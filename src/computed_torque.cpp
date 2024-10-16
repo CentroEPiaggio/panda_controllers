@@ -141,7 +141,7 @@ bool ComputedTorque::init(hardware_interface::RobotHW* robot_hw, ros::NodeHandle
 
 	/* Start subscribers nodes */
 	// sub_command: read the desired joint position, velocity and trajectory
-	this->sub_command = node_handle.subscribe<sensor_msgs::JointState> ("command", 1, &ComputedTorque::setCommandCB, this);
+	this->sub_command = node_handle.subscribe<panda_controllers::Commands> ("command", 1, &ComputedTorque::setCommandCB, this);
 	// // sub_flag: read the flag set by torque_signal node to switch between controllers
 	// this->sub_flag = node_handle.subscribe<std_msgs::Bool> ("trajectory_tracking", 1, &ComputedTorque::setFlagCB, this);
 	// sub_soft_joints: read joint states from wrist soft joint
@@ -224,7 +224,7 @@ void ComputedTorque::starting(const ros::Time& time){
 		qbmove_command.header.stamp = ros::Time::now();
 		qbmove_command.joint_names.push_back("qbmove2_shaft_joint");                    // shaft position
 		qbmove_command.joint_names.push_back("qbmove2_stiffness_preset_virtual_joint"); // stiffness preset
-		qbmove_point.positions.push_back(wrist_theta);    // shaft position [rad]
+		qbmove_point.positions.push_back(wrist_theta - wrist_offset);    // shaft position [rad]
 		qbmove_point.positions.push_back(wrist_stiffness);  // stiffness preset [0,1]
 		qbmove_point.time_from_start = ros::Duration(1.0);
 		// Add point to trajectory message
@@ -300,7 +300,7 @@ void ComputedTorque::update(const ros::Time&, const ros::Duration& period){
 	stiffness = wrist_stiffness * 2.3 / 0.4; 	// phisical stiffness driven by the imposed one [0-1]
 
 	if (wrist_fixed){
-		theta_control = wrist_theta;
+		theta_control = wrist_theta - wrist_offset;
 	} else {
 		/*  Compute control action for qbmove joint -> theta = q + K^-1 * tau */
 		// theta_control = (q_wrist(7) - wrist_offset) + (1/stiffness) * tau_cmd_wrist(7);
@@ -380,27 +380,32 @@ Eigen::Matrix<double, 7, 1> ComputedTorque::saturateTorqueRate(
 	return tau_d_saturated;
 }
 
-void ComputedTorque::setCommandCB(const sensor_msgs::JointStateConstPtr& msg){
-	if ((msg->position).size() != 7 || (msg->position).empty()) {
-		ROS_FATAL("Desired position has not dimension 7 or is empty! Position vector size: %i", int((msg->position).size()));
+void ComputedTorque::setCommandCB(const panda_controllers::CommandsConstPtr& msg_cmd){
+	sensor_msgs::JointState msg = msg_cmd->joint_commands;
+	if ((msg.position).size() != 7 || (msg.position).empty()) {
+		ROS_FATAL("Desired position has not dimension 7 or is empty! Position vector size: %i", int((msg.position).size()));
 	}
 
-	if ((msg->velocity).size() != 7 || (msg->velocity).empty()) {
+	if ((msg.velocity).size() != 7 || (msg.velocity).empty()) {
 
-		ROS_FATAL("Desired velocity has not dimension 7 or is empty! Velocity vector size: %i", int((msg->velocity).size()));
+		ROS_FATAL("Desired velocity has not dimension 7 or is empty! Velocity vector size: %i", int((msg.velocity).size()));
 	}
 
 	// TODO: Here we assign acceleration to effort (use trajectory_msgs::JointTrajectoryMessage)
-	if ((msg->effort).size() != 7 || (msg->effort).empty()) {
+	if ((msg.effort).size() != 7 || (msg.effort).empty()) {
 
-		ROS_FATAL("Desired effort (acceleration) has not dimension 7 or is empty! Effort vector size: %i", int((msg->effort).size()));
+		ROS_FATAL("Desired effort (acceleration) has not dimension 7 or is empty! Effort vector size: %i", int((msg.effort).size()));
 	}
 
-	command_q_d = Eigen::Map<const Eigen::Matrix<double, 7, 1>>((msg->position).data());
-	command_dot_q_d = Eigen::Map<const Eigen::Matrix<double, 7, 1>>((msg->velocity).data());
-	command_dot_dot_q_d = Eigen::Map<const Eigen::Matrix<double, 7, 1>>((msg->effort).data());
+	command_q_d = Eigen::Map<const Eigen::Matrix<double, 7, 1>>((msg.position).data());
+	command_dot_q_d = Eigen::Map<const Eigen::Matrix<double, 7, 1>>((msg.velocity).data());
+	command_dot_dot_q_d = Eigen::Map<const Eigen::Matrix<double, 7, 1>>((msg.effort).data());
+	q_des_wrist.head<7>() = command_q_d;
+	dq_des_wrist.head<7>() = command_dot_q_d;
+	ddq_des_wrist.head<7>() = command_dot_dot_q_d;
 }
- // Callback function for sub_soft_joints subscriber node
+
+// Callback function for sub_soft_joints subscriber node
 void ComputedTorque::setJointState(const sensor_msgs::JointStateConstPtr& msg) {
 	Eigen::MatrixXd state_vector = Eigen::Map<const Eigen::Matrix<double,4,1>>((msg->position).data()); // current joint position
 	theta1 = state_vector(0);       // theta1 motor angle
