@@ -130,6 +130,31 @@ bool Backstepping::init(hardware_interface::RobotHW* robot_hw, ros::NodeHandle& 
 		ROS_WARN("Backstepping: Could not get parameter orient_warn_deg, set to %f", orient_warn_deg);
 	}
 	orient_warn_angle = orient_warn_deg*M_PI/180.0;
+	/* Null space posture: the arm is redundant and dot_qr = J^+ v alone leaves its posture
+	   to wherever it started (the same EE pose came with link 6 hitting a ball) */
+	std::vector<double> null_q_par;
+	if (!node_handle.getParam("null_q", null_q_par) || null_q_par.size() != ndof ||
+		!node_handle.getParam("null_gain", null_gain)){
+		ROS_ERROR("Backstepping: Could not get null_q (%d values) and null_gain!", ndof);
+		return false;
+	}
+	null_q = Eigen::Map<Eigen::Matrix<double, ndof, 1>>(null_q_par.data());
+	/* Integral of the EE error, see update() */
+	std::vector<double> gainKi, int_band, int_limit;
+	if (!node_handle.getParam("gainKi", gainKi) || gainKi.size() != 6 ||
+		!node_handle.getParam("integral_band", int_band) || int_band.size() != 2 ||
+		!node_handle.getParam("integral_limit", int_limit) || int_limit.size() != 2){
+		ROS_ERROR("Backstepping: Could not get gainKi (6 values), integral_band and integral_limit (2 values each)!");
+		return false;
+	}
+	Ki.setZero();
+	for(int i=0;i<6;i++){
+		Ki(i,i) = gainKi[i];
+	}
+	int_band_pos = int_band[0];
+	int_band_rot = int_band[1]*M_PI/180.0;
+	int_limit_force = int_limit[0];
+	int_limit_torque = int_limit[1];
 
 	Rlink.setZero();
 	Rlink(0,0) = gainRparam[0];
@@ -279,6 +304,7 @@ void Backstepping::starting(const ros::Time& time)
 
 	error.setZero();
 	dot_error.setZero();
+	error_int.setZero();
 	
 	/* Compute reference (Position Control) */
 	
@@ -395,6 +421,11 @@ void Backstepping::update(const ros::Time&, const ros::Duration& period)
 	tmp_conversion2.block(3, 3, 3, 3) = -L_inv * dotL * L_inv;
 	dot_qr = J_pinv*tmp_conversion1*tmp_position;
 	ddot_qr = J_pinv * (tmp_conversion1*tmp_velocity + tmp_conversion2*tmp_position + J_dot*dot_qr);
+	/* null space: pulls the posture toward null_q without moving the EE. Its derivative
+	   neglects the one of the projector, N changes slowly with q */
+	const Eigen::Matrix<double, ndof, ndof> N = Eigen::Matrix<double, ndof, ndof>::Identity() - J_pinv*Jee;
+	dot_qr += N*(null_gain*(null_q - q_curr));
+	ddot_qr += N*(-null_gain*dot_q_curr);
 
 	s = dot_qr - dot_q_curr;
 /* 	for(int i=0;i<ndof;i++){
@@ -468,9 +499,30 @@ void Backstepping::update(const ros::Time&, const ros::Duration& period)
 	// Eigen::Quaterniond ee_rot_quat(ee_rot_real);
 	// cout << "ee_rot_w: " << ee_rot_quat.w() << ", ee_rot_vec: " << ee_rot_quat.vec().transpose() << endl;
 
+	/* Integral of the EE error of the Kp term: cancels the constant loads the model misses
+	   (2026-11-30: the held ball left the tube 2-4 deg flat, more for the heavier balls).
+	   It integrates only while the error is inside the band, so the large errors of the fast
+	   rotations do not wind it up, and its force and torque are limited: also the most it
+	   adds while pushing on an obstacle */
+	double cos_theta_real = std::max(-1.0, std::min(1.0, (Rs_tilde_real.trace() - 1.0)/2.0));
+	if (error_real.head(3).norm() < int_band_pos && std::acos(cos_theta_real) < int_band_rot){
+		error_int += error_real*dt;
+	}
+	Eigen::Matrix<double,6,1> wrench_int = Ki*error_int;
+	// limit the norms, and scale the integral with them so that it does not wind up
+	double f_norm = wrench_int.head(3).norm(), t_norm = wrench_int.tail(3).norm();
+	if (f_norm > int_limit_force){
+		wrench_int.head(3) *= int_limit_force/f_norm;
+		error_int.head(3) *= int_limit_force/f_norm;
+	}
+	if (t_norm > int_limit_torque){
+		wrench_int.tail(3) *= int_limit_torque/t_norm;
+		error_int.tail(3) *= int_limit_torque/t_norm;
+	}
+
 	/* Compute tau command */
 	tau_tilde = Yr*(param_init-param_REG);
-	tau_cmd = Yr*param_REG + Kd*s + Jee.transpose()*tmp_conversion0.transpose()*Kp*error_real;
+	tau_cmd = Yr*param_REG + Kd*s + Jee.transpose()*tmp_conversion0.transpose()*(Kp*error_real + wrench_int);
 	//tau_cmd.setZero(); // gravity compensation check (spoiler: it is not perfect)
 	
 	/* Saturate the derivate of tau_cmd */

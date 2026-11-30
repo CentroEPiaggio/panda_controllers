@@ -107,6 +107,12 @@ private:
     Eigen::Matrix<double, 6, 6> Lambda;
     Eigen::Matrix<double, 6, 6> Kp;         // gain of the cartesian stiffness term of tau_cmd
     Eigen::Matrix<double, ndof, ndof> Kd;
+    Eigen::Matrix<double, ndof, 1> null_q;     // [rad] posture the null space pulls the arm toward
+    double null_gain;                          // [1/s] rate of that pull
+    Eigen::Matrix<double, 6, 6> Ki;            // gain of the integral of the EE error
+    Eigen::Matrix<double, 6, 1> error_int;     // that integral [m s, rad s], reset in starting()
+    double int_band_pos, int_band_rot;         // [m], [rad] it integrates only below both
+    double int_limit_force, int_limit_torque;  // [N], [Nm] norms of the integral wrench
     //Eigen::Matrix<double, NJ*PARAM, NJ*PARAM> R;
     Eigen::Matrix<double, NJ*PARAM, NJ*PARAM> Rinv;
     bool update_kin_flag = false;

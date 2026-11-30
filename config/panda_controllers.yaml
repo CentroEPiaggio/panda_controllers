@@ -48,6 +48,20 @@ backstepping_controller:
     gainKd: [50, 50, 50, 50, 20, 20, 3]       # gain for Kd matrix
     lambda_L: 0.001                         # damping of the L inverse, ~0 away from the singularity
     orient_warn_deg: 60.0                   # warn above this orientation error (L is singular at 90)
+    # null space posture: the arm is redundant, the EE pose does not fix the posture. Without
+    # this pull the posture depends on where the robot started (2026-11-30: link 6 hit a ball
+    # with the usual EE poses). null_q is the posture at the default pose of the ball
+    # experiments (bag of 2026-11-24, no collision).
+    null_q: [-0.41, -0.32, -0.77, -2.51, -0.25, 2.22, -1.06]   # [rad]
+    null_gain: 1.0                          # [1/s]
+    # integral of the EE error, added to the Kp term: cancels the constant loads the model
+    # misses (2026-11-30: the held ball left the tube 2-4 deg flat). It integrates only while
+    # the error is within integral_band, and its force and torque are limited to
+    # integral_limit, which is also the most it adds while pushing on an obstacle.
+    # gainKi: first guess, to tune in simulation
+    gainKi: [100, 100, 100, 10, 10, 10]     # [N/(m s)] x3, [Nm/(rad s)] x3
+    integral_band: [0.10, 10.0]             # [m, deg] integrates only below both
+    integral_limit: [10.0, 10.0]            # [N, Nm] norms of the integral force and torque
     adaptive_kin: false                     # flag to update kinematics parameters
     adaptive_dyn: false                     # flag to update dynamic parameters
     upper_bound_s: false
