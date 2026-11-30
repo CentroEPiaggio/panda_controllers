@@ -76,6 +76,7 @@ private:
     const double tol_s = 0.01;
     const double UB_s = 1;
     double lambda_L;             // damping of the L inverse
+    double lambda_J;             // damping of the J pseudo-inverse
     double orient_warn_angle;    // [rad] warn above this orientation error
     // const int NJ = 9;
     // const int ndof = 7;
@@ -112,6 +113,7 @@ private:
     Eigen::Matrix<double, 6, 6> Ki;            // gain of the integral of the EE error
     Eigen::Matrix<double, 6, 1> error_int;     // that integral [m s, rad s], reset in starting()
     double int_band_pos, int_band_rot;         // [m], [rad] it integrates only below both
+    double int_vel_lin, int_vel_ang;           // [m/s], [rad/s] and only below both commanded velocities
     double int_limit_force, int_limit_torque;  // [N], [Nm] norms of the integral wrench
     //Eigen::Matrix<double, NJ*PARAM, NJ*PARAM> R;
     Eigen::Matrix<double, NJ*PARAM, NJ*PARAM> Rinv;

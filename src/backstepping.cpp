@@ -139,12 +139,17 @@ bool Backstepping::init(hardware_interface::RobotHW* robot_hw, ros::NodeHandle& 
 		return false;
 	}
 	null_q = Eigen::Map<Eigen::Matrix<double, ndof, 1>>(null_q_par.data());
+	if (!node_handle.getParam("lambda_J", lambda_J)) {
+		ROS_ERROR("Backstepping: Could not get parameter lambda_J!");
+		return false;
+	}
 	/* Integral of the EE error, see update() */
-	std::vector<double> gainKi, int_band, int_limit;
+	std::vector<double> gainKi, int_band, int_vel, int_limit;
 	if (!node_handle.getParam("gainKi", gainKi) || gainKi.size() != 6 ||
 		!node_handle.getParam("integral_band", int_band) || int_band.size() != 2 ||
+		!node_handle.getParam("integral_vel", int_vel) || int_vel.size() != 2 ||
 		!node_handle.getParam("integral_limit", int_limit) || int_limit.size() != 2){
-		ROS_ERROR("Backstepping: Could not get gainKi (6 values), integral_band and integral_limit (2 values each)!");
+		ROS_ERROR("Backstepping: Could not get gainKi (6 values), integral_band, integral_vel and integral_limit (2 values each)!");
 		return false;
 	}
 	Ki.setZero();
@@ -153,6 +158,8 @@ bool Backstepping::init(hardware_interface::RobotHW* robot_hw, ros::NodeHandle& 
 	}
 	int_band_pos = int_band[0];
 	int_band_rot = int_band[1]*M_PI/180.0;
+	int_vel_lin = int_vel[0];
+	int_vel_ang = int_vel[1]*M_PI/180.0;
 	int_limit_force = int_limit[0];
 	int_limit_torque = int_limit[1];
 
@@ -336,8 +343,11 @@ void Backstepping::update(const ros::Time&, const ros::Duration& period)
 	T0EE = franka.get_T_w_EE();
 	Eigen::Matrix4d T0EE_franka = Eigen::Matrix4d::Map(robot_state.O_T_EE.data());
 	Eigen::Matrix<double,6,ndof> Jee_real = Eigen::Map<Eigen::Matrix<double, 6, ndof>> (model_handle_->getZeroJacobian(franka::Frame::kEndEffector).data());
-	/* Compute pseudo-inverse of jacobian and its derivative */
-	J_pinv = franka.get_J_EE_pinv();
+	/* Pseudo-inverse of the jacobian, damped by lambda_J. Not thunder's get_J_EE_pinv(): its
+	   damping is ~0.14, J*J_pinv was 0.5-0.7 on the weakest direction and the tube lagged up
+	   to 30-37 deg in the middle of the rotations (Gazebo, 2026-11-30) */
+	J_pinv = Jee.transpose()*(Jee*Jee.transpose()
+		+ lambda_J*lambda_J*Eigen::Matrix<double,6,6>::Identity()).ldlt().solve(Eigen::Matrix<double,6,6>::Identity());
 	J_dot = franka.get_J_EE_dot();
 	Eigen::Vector3d ee_pos, ee_vel, ee_pos_real, ee_vel_real;
 	Eigen::Vector3d ee_omega, ee_omega_real;
@@ -421,9 +431,12 @@ void Backstepping::update(const ros::Time&, const ros::Duration& period)
 	tmp_conversion2.block(3, 3, 3, 3) = -L_inv * dotL * L_inv;
 	dot_qr = J_pinv*tmp_conversion1*tmp_position;
 	ddot_qr = J_pinv * (tmp_conversion1*tmp_velocity + tmp_conversion2*tmp_position + J_dot*dot_qr);
-	/* null space: pulls the posture toward null_q without moving the EE. Its derivative
-	   neglects the one of the projector, N changes slowly with q */
-	const Eigen::Matrix<double, ndof, ndof> N = Eigen::Matrix<double, ndof, ndof>::Identity() - J_pinv*Jee;
+	/* null space: pulls the posture toward null_q without moving the EE. The projector uses
+	   the exact inverse of J, not the damped J_pinv: with thunder's (lambda ~0.14) the pull
+	   leaked ~1 cm and ~1 deg into the EE at the throw poses. Its derivative neglects the one
+	   of the projector, N changes slowly with q */
+	const Eigen::Matrix<double, ndof, ndof> N = Eigen::Matrix<double, ndof, ndof>::Identity()
+		- Jee.transpose()*(Jee*Jee.transpose()).ldlt().solve(Jee);
 	dot_qr += N*(null_gain*(null_q - q_curr));
 	ddot_qr += N*(-null_gain*dot_q_curr);
 
@@ -501,12 +514,13 @@ void Backstepping::update(const ros::Time&, const ros::Duration& period)
 
 	/* Integral of the EE error of the Kp term: cancels the constant loads the model misses
 	   (2026-11-30: the held ball left the tube 2-4 deg flat, more for the heavier balls).
-	   It integrates only while the error is inside the band, so the large errors of the fast
-	   rotations do not wind it up, and its force and torque are limited: also the most it
-	   adds while pushing on an obstacle */
-	double cos_theta_real = std::max(-1.0, std::min(1.0, (Rs_tilde_real.trace() - 1.0)/2.0));
-	if (error_real.head(3).norm() < int_band_pos && std::acos(cos_theta_real) < int_band_rot){
-		error_int += error_real*dt;
+	   It integrates only while the commanded trajectory is (nearly) at rest and the error is
+	   inside the band: the tracking errors of the motions are not a load, and with them it
+	   wound up (Gazebo, rotational Ki 40: stuck 11-26 deg off). Its force and torque are
+	   limited: also the most it adds while pushing on an obstacle */
+	if (ee_vel_cmd.norm() < int_vel_lin && ee_ang_vel_cmd.norm() < int_vel_ang &&
+		error.head(3).norm() < int_band_pos && theta_err < int_band_rot){
+		error_int += error*dt;
 	}
 	Eigen::Matrix<double,6,1> wrench_int = Ki*error_int;
 	// limit the norms, and scale the integral with them so that it does not wind up
@@ -522,7 +536,9 @@ void Backstepping::update(const ros::Time&, const ros::Duration& period)
 
 	/* Compute tau command */
 	tau_tilde = Yr*(param_init-param_REG);
-	tau_cmd = Yr*param_REG + Kd*s + Jee.transpose()*tmp_conversion0.transpose()*(Kp*error_real + wrench_int);
+	/* error from thunder's EE, as the rest of the law: franka's O_T_EE depends on the EE set in
+	   Desk (F_T_EE), which must not enter the control */
+	tau_cmd = Yr*param_REG + Kd*s + Jee.transpose()*tmp_conversion0.transpose()*(Kp*error + wrench_int);
 	//tau_cmd.setZero(); // gravity compensation check (spoiler: it is not perfect)
 	
 	/* Saturate the derivate of tau_cmd */
@@ -540,8 +556,8 @@ void Backstepping::update(const ros::Time&, const ros::Duration& period)
 	if (logging){
 	msg_log.header.stamp = time_now;
 	
-	fillMsg(msg_log.error_pos_EE, error_real);
-	fillMsg(msg_log.dot_error_pos_EE, dot_error_real);
+	fillMsg(msg_log.error_pos_EE, error);
+	fillMsg(msg_log.dot_error_pos_EE, dot_error);
 	fillMsg(msg_log.dot_qr, dot_qr);
 	fillMsg(msg_log.ddot_qr, ddot_qr);
 	fillMsg(msg_log.J, Jee);

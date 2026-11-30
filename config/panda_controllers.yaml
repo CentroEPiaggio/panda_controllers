@@ -47,6 +47,10 @@ backstepping_controller:
     gainKp: [5, 5, 5, 10, 10, 10]              # gain for the Jt*conv0t*e stiffness term of tau_cmd. [1,1,1,16,16,16] reproduces old behavior for /0.5 fix
     gainKd: [50, 50, 50, 50, 20, 20, 5]       # gain for Kd matrix
     lambda_L: 0.001                         # damping of the L inverse, ~0 away from the singularity
+    # damping of the J pseudo-inverse. J*J_pinv = s^2/(s^2+lambda_J^2) on a direction of singular
+    # value s: 0.96 at s = 0.05, the smallest seen in the ball experiments. Thunder's ~0.14 made
+    # the tube lag up to 30-37 deg in the rotations
+    lambda_J: 0.01
     orient_warn_deg: 60.0                   # warn above this orientation error (L is singular at 90)
     # null space posture: the arm is redundant, the EE pose does not fix the posture. Without
     # this pull the posture depends on where the robot started (2026-11-30: link 6 hit a ball
@@ -56,11 +60,13 @@ backstepping_controller:
     null_gain: 1.0                          # [1/s]
     # integral of the EE error, added to the Kp term: cancels the constant loads the model
     # misses (2026-11-30: the held ball left the tube 2-4 deg flat). It integrates only while
-    # the error is within integral_band, and its force and torque are limited to
-    # integral_limit, which is also the most it adds while pushing on an obstacle.
+    # the commanded velocity is below integral_vel and the error is within integral_band, and
+    # its force and torque are limited to integral_limit, which is also the most it adds while
+    # pushing on an obstacle.
     # gainKi: first guess, to tune in simulation
     gainKi: [100, 100, 100, 10, 10, 10]     # [N/(m s)] x3, [Nm/(rad s)] x3
     integral_band: [0.10, 10.0]             # [m, deg] integrates only below both
+    integral_vel: [0.01, 1.0]               # [m/s, deg/s] commanded, integrates only below both
     integral_limit: [10.0, 10.0]            # [N, Nm] norms of the integral force and torque
     adaptive_kin: false                     # flag to update kinematics parameters
     adaptive_dyn: false                     # flag to update dynamic parameters
